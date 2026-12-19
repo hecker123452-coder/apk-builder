@@ -1122,11 +1122,11 @@ jobs:
                           applied.append('JVM heap bump 4g (OOM adaptasi — ' + _gp + ')')
                           open('/tmp/bldfix_oom_done', 'w').write('ok')
                           break
-          # ── 🐬 v4.72.3: KOTLIN VERSION BUMP (Flutter DependencyVersionChecker) ──
+          # ── 🐬 v4.72.4: KOTLIN VERSION BUMP (Flutter DependencyVersionChecker) ──
           # Flutter 3.47.2 nolak project dgn Kotlin ke tua:
           #   "Your project's Kotlin version (2.2.10) is lower than Flutter's
           #    minimum supported version of 2.2.20."
-          # Fix: bump SEMUA deklarasi versi Kotlin di android/**/*.gradle(.kts)
+          # Fix: bump versi Kotlin di gradle(.kts)/toml/properties + fallback literal
           # ke versi minimum yang Flutter minta (ambil dari pesan error, titik
           # kalimat di belakang dibuang). One-time marker biar gak dobel-bump.
           _kmatch = re.search(r"Kotlin version \(([\d.]+)\) is lower than Flutter'?s minimum supported version of ([\d.]+)", err)
@@ -1134,9 +1134,16 @@ jobs:
               _kold = _kmatch.group(1)
               _knew = _kmatch.group(2).rstrip('.')
               import glob as _glob
-              _kchanged = []
-              for _kf in (_glob.glob('android/**/*.gradle', recursive=True) +
-                          _glob.glob('android/**/*.gradle.kts', recursive=True)):
+              _kfiles = []
+              for _kpat in ('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/**/*.toml',
+                            'android/**/*.properties', 'gradle/libs.versions.toml', 'gradle/*.toml',
+                            '*.gradle', '*.gradle.kts', '*.properties'):
+                  _kfiles += _glob.glob(_kpat, recursive=True)
+              _kchanged, _kseen = [], set()
+              for _kf in _kfiles:
+                  if _kf in _kseen or not os.path.isfile(_kf):
+                      continue
+                  _kseen.add(_kf)
                   try:
                       with open(_kf, encoding='utf-8') as f:
                           _ktxt = f.read()
@@ -1146,15 +1153,32 @@ jobs:
                   _ktxt2 = re.sub(r'(kotlin\(["\'][\w.\-]+["\']\)\s+version\s+["\'])' + re.escape(_kold) + r'(")', r'\g<1>' + _knew + r'\2', _ktxt2)
                   _ktxt2 = re.sub(r'(kotlin-gradle-plugin:)' + re.escape(_kold), r'\g<1>' + _knew, _ktxt2)
                   _ktxt2 = re.sub(r'(?i)(kotlin[_-]?version\s*[=:]\s*["\'])' + re.escape(_kold) + r'(["\'])', r'\g<1>' + _knew + r'\2', _ktxt2)
+                  _ktxt2 = re.sub(r'(?m)^([ \t]*(?:kotlin|org-jetbrains-kotlin|org\.jetbrains\.kotlin)[\w.\-]*[ \t]*=[ \t]*["\'])' + re.escape(_kold) + r'(["\'])', r'\g<1>' + _knew + r'\2', _ktxt2)
+                  _ktxt2 = re.sub(r'(?m)^([ \t]*(?:kotlin|org\.jetbrains\.kotlin)[\w.\-]*[ \t]*=[ \t]*)' + re.escape(_kold) + r'([ \t]*)$', r'\g<1>' + _knew + r'\2', _ktxt2)
                   if _ktxt2 != _ktxt:
                       with open(_kf, 'w', encoding='utf-8') as f:
                           f.write(_ktxt2)
                       _kchanged.append(_kf)
+              if not _kchanged:
+                  for _kf in _kfiles:
+                      if not os.path.isfile(_kf):
+                          continue
+                      try:
+                          with open(_kf, encoding='utf-8') as f:
+                              _ktxt = f.read()
+                      except Exception:
+                          continue
+                      if _kold not in _ktxt:
+                          continue
+                      with open(_kf, 'w', encoding='utf-8') as f:
+                          f.write(_ktxt.replace(_kold, _knew))
+                      _kchanged.append(_kf)
+                      print('KOTLIN-FIX fallback: literal ' + _kold + ' → ' + _knew + ' di ' + _kf)
               if _kchanged:
                   applied.append('kotlin ' + _kold + ' → ' + _knew + ' (' + ', '.join(_kchanged[:3]) + ')')
                   open('/tmp/bldfix_kotlin_done', 'w').write('ok')
               else:
-                  print('KOTLIN-FIX: deklarasi versi ' + _kold + ' gak ketemu di gradle files — cek manual')
+                  print('KOTLIN-FIX: versi ' + _kold + ' gak ketemu di file build-config manapun — cek manual')
 
           if applied:
               print('AUTO-FIX toolchain:', '; '.join(applied))
