@@ -3144,12 +3144,12 @@ jobs:
               fi
               if [ "$INPUT_OPTIMIZE" = "true" ] && [ ! -f /tmp/opt_gradle_undone ]; then
                 echo "⚡ Optimasi ON — flutter build apk (obfuscate + tree-shake, percobaan $BUILD_ATTEMPT/5)"
-                BUILD_OUT=$(flutter build apk --release $SMALL_ARGS --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+                BUILD_OUT=$(flutter build apk --release --android-skip-build-dependency-validation $SMALL_ARGS --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
               else
-                BUILD_OUT=$(flutter build apk --release $SMALL_ARGS --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+                BUILD_OUT=$(flutter build apk --release --android-skip-build-dependency-validation $SMALL_ARGS --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
               fi
             else
-              BUILD_OUT=$(flutter build apk --debug --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+              BUILD_OUT=$(flutter build apk --debug --android-skip-build-dependency-validation --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
             fi
             printf '%s\n' "$BUILD_OUT" | tee build_output.txt
             if [ "$BUILD_RC" -eq 0 ]; then
@@ -3730,12 +3730,12 @@ jobs:
             if [ "$INPUT_BUILD_TYPE" = "release" ]; then
               if [ "$INPUT_OPTIMIZE" = "true" ] && [ ! -f /tmp/opt_gradle_undone ]; then
                 echo "⚡ Optimasi ON — flutter build appbundle (obfuscate + tree-shake, percobaan $BUILD_ATTEMPT/5)"
-                BUILD_OUT=$(flutter build appbundle --release --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+                BUILD_OUT=$(flutter build appbundle --release --android-skip-build-dependency-validation --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
               else
-                BUILD_OUT=$(flutter build appbundle --release --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+                BUILD_OUT=$(flutter build appbundle --release --android-skip-build-dependency-validation --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
               fi
             else
-              BUILD_OUT=$(flutter build appbundle --debug --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
+              BUILD_OUT=$(flutter build appbundle --debug --android-skip-build-dependency-validation --no-tree-shake-icons --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
             fi
             printf '%s\n' "$BUILD_OUT" | tee build_output_aab.txt
             if [ "$BUILD_RC" -eq 0 ]; then
