@@ -2485,6 +2485,108 @@ jobs:
       # URL + project gak bawa ic_launcher sama sekali → generate premium
       # (gradient + inisial nama app, konsisten dgn auto-icon Web2APK v3.6).
       # Icon yang udah ada di project user GAK disentuh. ──
+      - name: Write Kotlin Import Auto-Fix Helper
+        run: |
+          # -- v6.10 KTFIX: zip user sering lupa import di file .kt
+          # (contoh nyata: LAWANG v16 -> Toast tanpa import).
+          # Helper nambahin import dari tabel berdasarkan error
+          # "Unresolved reference" gradle. Dipanggil di retry loop
+          # build APK & AAB, sebelum dartfix. Idempoten.
+          cat > /tmp/ktfix.py <<'KTFIX_PY'
+          #!/usr/bin/env python3
+          # KTFIX v6.10 - heal "Unresolved reference 'X'" di file .kt:
+          # tambah import yang kurang (mis. Toast -> android.widget.Toast).
+          # Dipanggil retry loop build: python3 /tmp/ktfix.py build_output.txt
+          import os, re, sys
+
+          TBL = {
+              'Toast': 'android.widget.Toast', 'Log': 'android.util.Log',
+              'Intent': 'android.content.Intent', 'Uri': 'android.net.Uri',
+              'Gravity': 'android.view.Gravity', 'Color': 'android.graphics.Color',
+              'TextUtils': 'android.text.TextUtils', 'View': 'android.view.View',
+              'ViewGroup': 'android.view.ViewGroup', 'MotionEvent': 'android.view.MotionEvent',
+              'KeyEvent': 'android.view.KeyEvent', 'InputType': 'android.text.InputType',
+              'EditorInfo': 'android.view.inputmethod.EditorInfo',
+              'InputMethodManager': 'android.view.inputmethod.InputMethodManager',
+              'Context': 'android.content.Context', 'Bundle': 'android.os.Bundle',
+              'Handler': 'android.os.Handler', 'Looper': 'android.os.Looper',
+              'Vibrator': 'android.os.Vibrator', 'VibrationEffect': 'android.os.VibrationEffect',
+              'Build': 'android.os.Build', 'Environment': 'android.os.Environment',
+              'SharedPreferences': 'android.content.SharedPreferences',
+              'JSONObject': 'org.json.JSONObject', 'JSONArray': 'org.json.JSONArray',
+              'Bitmap': 'android.graphics.Bitmap', 'Canvas': 'android.graphics.Canvas',
+              'Paint': 'android.graphics.Paint', 'Rect': 'android.graphics.Rect',
+              'Typeface': 'android.graphics.Typeface',
+              'Drawable': 'android.graphics.drawable.Drawable',
+              'AlertDialog': 'android.app.AlertDialog', 'Dialog': 'android.app.Dialog',
+              'Activity': 'android.app.Activity',
+              'Notification': 'android.app.Notification',
+              'NotificationChannel': 'android.app.NotificationChannel',
+              'NotificationManager': 'android.app.NotificationManager',
+              'PendingIntent': 'android.app.PendingIntent',
+              'ContentValues': 'android.content.ContentValues',
+              'ContentResolver': 'android.content.ContentResolver',
+              'ClipData': 'android.content.ClipData',
+              'ClipboardManager': 'android.content.ClipboardManager',
+              'DisplayMetrics': 'android.util.DisplayMetrics',
+              'TypedValue': 'android.util.TypedValue',
+          }
+
+          log = sys.argv[1] if len(sys.argv) > 1 else 'build_output.txt'
+          if not os.path.exists(log):
+              sys.exit(0)
+          out = open(log, encoding='utf-8', errors='replace').read()
+          errs = re.findall(r"e: file:(//\S+?\.kt):\d+:\d+ Unresolved reference '(\w+)'", out)
+
+          def locate(path):
+              if '/android/' in path:
+                  rel = '.' + path[path.index('/android/'):]
+                  if os.path.isfile(rel):
+                      return rel
+              base = os.path.basename(path)
+              for root, dirs, files in os.walk('.'):
+                  if base in files and root.replace(os.sep, '/').endswith('kotlin'):
+                      return os.path.join(root, base)
+              return None
+
+          applied = []
+          for path, name in errs:
+              fq = TBL.get(name)
+              if not fq:
+                  continue
+              rel = locate(path)
+              if not rel:
+                  continue
+              src = open(rel, encoding='utf-8', errors='replace').read()
+              if re.search(r'^import\s+' + re.escape(fq) + r'\s*$', src, re.M):
+                  continue
+              lines = src.splitlines(True)
+              last_imp = -1
+              for i, ln in enumerate(lines):
+                  if ln.startswith('import '):
+                      last_imp = i
+              imp = 'import %s\n' % fq
+              if last_imp >= 0:
+                  lines.insert(last_imp + 1, imp)
+              else:
+                  pkg = None
+                  for i, ln in enumerate(lines):
+                      if ln.startswith('package '):
+                          pkg = i
+                          break
+                  lines.insert(0 if pkg is None else pkg + 1, imp)
+              open(rel, 'w', encoding='utf-8').write(''.join(lines))
+              applied.append('%s: +%s' % (os.path.basename(rel), fq))
+
+          if applied:
+              seen = sorted(set(applied))
+              with open('/tmp/ktfix_applied', 'w') as f:
+                  f.write('\n'.join(seen) + '\n')
+              print('KTFIX:', '; '.join(seen))
+          else:
+              print('KTFIX: gak ada Unresolved reference yang bisa diimport-fix')
+          KTFIX_PY
+          python3 -m py_compile /tmp/ktfix.py && echo "KTFIX helper siap"
       - name: Doctor (icon fallback/auto-generate)
         if: inputs.build_format == 'apk' || inputs.build_format == 'both'
         env:
@@ -3129,7 +3231,7 @@ jobs:
             python3 /tmp/optscan.py || true
             python3 /tmp/optgradle.py apply || true
           fi
-          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/dartfix_pubspec
+          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/ktfix_applied /tmp/dartfix_pubspec
           BUILD_ATTEMPT=0
           BUILD_OK=false
           while [ "$BUILD_ATTEMPT" -lt 5 ]; do
@@ -3169,6 +3271,13 @@ jobs:
               echo "🔁 retry build setelah auto-fix: $(head -1 /tmp/bldfix_applied)"
               rm -f /tmp/bldfix_applied
             else
+              # ── 🔧 v6.10 KTFIX: Unresolved reference Kotlin → tambah import ──
+              python3 /tmp/ktfix.py build_output.txt || true
+              if [ -s /tmp/ktfix_applied ]; then
+                echo "🔁 retry build setelah Kotlin import auto-fix: $(head -1 /tmp/ktfix_applied)"
+                rm -f /tmp/ktfix_applied
+                continue
+              fi
               # ── ⚙️ v5.5: coba heal error kompilasi Dart ──
               python3 /tmp/dartfix.py build_output.txt || true
               if [ -s /tmp/dartfix_applied ]; then
@@ -3196,7 +3305,7 @@ jobs:
               fi
             fi
           done
-          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/dartfix_pubspec
+          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/ktfix_applied /tmp/dartfix_pubspec
           if [ "$BUILD_OK" != "true" ]; then
             echo "=== BUILD FAILED ==="
             tail -40 build_output.txt
@@ -3720,7 +3829,7 @@ jobs:
             python3 /tmp/optscan.py || true
             python3 /tmp/optgradle.py apply || true
           fi
-          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/dartfix_pubspec
+          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/ktfix_applied /tmp/dartfix_pubspec
           BUILD_ATTEMPT=0
           BUILD_OK=false
           while [ "$BUILD_ATTEMPT" -lt 5 ]; do
@@ -3755,6 +3864,13 @@ jobs:
               echo "🔁 retry build setelah auto-fix: $(head -1 /tmp/bldfix_applied)"
               rm -f /tmp/bldfix_applied
             else
+              # ── 🔧 v6.10 KTFIX: Unresolved reference Kotlin → tambah import ──
+              python3 /tmp/ktfix.py build_output_aab.txt || true
+              if [ -s /tmp/ktfix_applied ]; then
+                echo "🔁 retry build setelah Kotlin import auto-fix: $(head -1 /tmp/ktfix_applied)"
+                rm -f /tmp/ktfix_applied
+                continue
+              fi
               # ── ⚙️ v5.5: coba heal error kompilasi Dart ──
               python3 /tmp/dartfix.py build_output_aab.txt || true
               if [ -s /tmp/dartfix_applied ]; then
@@ -3782,7 +3898,7 @@ jobs:
               fi
             fi
           done
-          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/dartfix_pubspec
+          rm -f /tmp/bldfix_applied /tmp/dartfix_applied /tmp/ktfix_applied /tmp/dartfix_pubspec
           if [ "$BUILD_OK" != "true" ]; then
             echo "=== AAB BUILD FAILED ==="
             tail -40 build_output_aab.txt
