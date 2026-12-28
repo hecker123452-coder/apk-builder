@@ -3226,6 +3226,38 @@ jobs:
           # ── ⚙️ v5.4/v5.5: build + auto-fix reaktif (max 5 percobaan) ──
           # Toolchain ke tua → bldfix.py. Error kompilasi Dart (API package
           # hasil major-upgrade) → dartfix.py. Terus retry sampai OK.
+          # ── 🏷️ v6.11 VC-PIN: versionCode DIPAKSA = run number SEBELUM build.
+          # Kenapa: OTA guard (aapt VC vs RUN_NO) + kepemilikan per-user
+          # (build-info.json → pkg → app masuk ke list 🔄 Update APK milik
+          # PEMBUATNYA, bukan numpuk di owner) gak jalan kalo build.gradle
+          # user hardcode versionCode — --build-number ke-IGNORE total.
+          # Kasus nyata (run #140): LAWANG v16 build.gradle bawa
+          # "versionCode 1" → VC=1 ≠ 140 → kanal OTA skip → build-info.json
+          # gak pernah nyempil → app gak pernah kecatat jadi milik builder.
+          python3 << 'PYVCPIN'
+          import os, re, glob
+          run_no = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          changed = 0
+          for f in glob.glob("android/app/build.gradle") + glob.glob("android/app/build.gradle.kts"):
+              src = open(f, encoding="utf-8", errors="replace").read()
+              out = []
+              for line in src.splitlines(True):
+                  m = re.match(r"^(\s*)versionCode(\s*[=]?\s*)\S+([^\n\r]*)", line.rstrip("\r\n"))
+                  if m:
+                      line = m.group(1) + "versionCode" + m.group(2) + run_no + m.group(3) + "\n"
+                  out.append(line)
+              new = "".join(out)
+              if "versionCode" not in new:
+                  m2 = re.search(r"(?m)^(\s*)defaultConfig\s*\{", new)
+                  if m2:
+                      i = m2.end()
+                      new = new[:i] + "\n" + m2.group(1) + "    versionCode " + run_no + new[i:]
+              if new != src:
+                  open(f, "w", encoding="utf-8").write(new)
+                  changed += 1
+              print("VC-PIN: %s -> versionCode=%s" % (f, run_no))
+          print("VC-PIN: %d file di-pin ke run %s" % (changed, run_no))
+          PYVCPIN
           # ── ⚡ v4.40 OPTIMASI: scan dulu → apply R8/shrink (idempoten) ──
           if [ "$INPUT_OPTIMIZE" = "true" ]; then
             python3 /tmp/optscan.py || true
