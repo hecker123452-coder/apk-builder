@@ -1180,6 +1180,92 @@ jobs:
               else:
                   print('KOTLIN-FIX: versi ' + _kold + ' gak ketemu di file build-config manapun — cek manual')
 
+          # ── 🩺 v7.8 NUM-CONVERT HEALER: error Kotlin "Argument type
+          # mismatch: actual type is 'Long', but 'Int' was expected."
+          # (bukti run #141-#144 LAWBOARD: 0x99FFFFFF hex > Int.MAX_VALUE
+          # dikirim ke slot Int) → tempel .toInt()/.toLong()/dll tepat di
+          # akhir argumen (posisi line:col dari error). Ekspresi biner
+          # dibungkus kurung biar presedensi aman. Anti dobel-patch:
+          # posisi yang udah dipatch kecatat di /tmp/bldfix_ktype_done.
+          _KT_NUM = {'Int', 'Long', 'Double', 'Float', 'Short', 'Byte'}
+          _ktm = re.findall(r"e: file://([^\s:]+\.kt):(\d+):(\d+) Argument type mismatch: actual type is '(\w+)', but '(\w+)' was expected\.", err)
+          if _ktm:
+              _kdone = set()
+              if os.path.exists('/tmp/bldfix_ktype_done'):
+                  try:
+                      _kdone = set(open('/tmp/bldfix_ktype_done').read().split())
+                  except Exception:
+                      _kdone = set()
+              for _kf, _kl, _kc, _kact, _kexp in _ktm:
+                  if _kact not in _KT_NUM or _kexp not in _KT_NUM or _kact == _kexp:
+                      continue
+                  _key = _kf + ':' + _kl + ':' + _kc
+                  if _key in _kdone:
+                      continue
+                  _fp = ''
+                  _rel = re.sub(r'^.*apk-builder/', '', _kf)
+                  for _c in (_rel, _kf):
+                      if os.path.isfile(_c):
+                          _fp = _c
+                          break
+                  if not _fp:
+                      print('KTYPE-FIX: file gak ketemu di workspace: ' + _kf)
+                      continue
+                  try:
+                      with open(_fp, encoding='utf-8') as f:
+                          _klst = f.readlines()
+                  except Exception:
+                      continue
+                  _li = int(_kl) - 1
+                  if _li >= len(_klst):
+                      continue
+                  _line = _klst[_li]
+                  _c0 = max(0, int(_kc) - 1)
+                  _i, _dep, _end, _bad, _binop = _c0, 0, -1, False, False
+                  while _i < len(_line):
+                      _ch = _line[_i]
+                      if _ch == '"':
+                          _i += 1
+                          while _i < len(_line) and _line[_i] != '"':
+                              if _line[_i] == '\\':
+                                  _i += 1
+                              _i += 1
+                      elif _ch in '([{':
+                          _dep += 1
+                      elif _ch in ')]}':
+                          if _dep == 0:
+                              _bad = (_ch != ')')
+                              if not _bad:
+                                  _end = _i
+                              break
+                          _dep -= 1
+                      elif _ch in ',;':
+                          if _dep == 0:
+                              if _ch == ',':
+                                  _end = _i
+                              else:
+                                  _bad = True
+                              break
+                      elif _ch in '+-*/%' and _dep == 0:
+                          _binop = True
+                      _i += 1
+                  if _bad or _end <= _c0:
+                      print('KTYPE-FIX: skip (posisi argumen gak ke-resolve) ' + _kf + ':' + _kl + ':' + _kc)
+                      continue
+                  _conv = '.to' + _kexp + '()'
+                  if _binop:
+                      _klst[_li] = _line[:_c0] + '(' + _line[_c0:_end] + ')' + _conv + _line[_end:]
+                  else:
+                      _klst[_li] = _line[:_end] + _conv + _line[_end:]
+                  try:
+                      with open(_fp, 'w', encoding='utf-8') as f:
+                          f.writelines(_klst)
+                      applied.append('kotlin ' + _kact + '->' + _kexp + ' ' + _fp.split('/')[-1] + ':' + _kl + _conv)
+                      with open('/tmp/bldfix_ktype_done', 'a') as f:
+                          f.write(_key + '\n')
+                      print('KTYPE-FIX: ' + _fp.split('/')[-1] + ':' + _kl + ' +' + _conv)
+                  except Exception as _ke:
+                      print('KTYPE-FIX tulis gagal: ' + repr(_ke)[:90])
           if applied:
               print('AUTO-FIX toolchain:', '; '.join(applied))
               with open('/tmp/bldfix_applied', 'w') as f:
