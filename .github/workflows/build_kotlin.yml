@@ -950,6 +950,58 @@ jobs:
                       return open(path, encoding='utf-8').read()
                   except Exception:
                       return None
+              def kt_fix_num_convert(fp, ln, col, act, exp):
+                  # v7.8 NUM-CONVERT: "Argument type mismatch: actual type is
+                  # 'Long', but 'Int' was expected." → tempel .toX() di akhir
+                  # argumen; ekspresi biner dibungkus kurung (presedensi aman).
+                  _NUM = {'Int', 'Long', 'Double', 'Float', 'Short', 'Byte'}
+                  if act not in _NUM or exp not in _NUM or act == exp:
+                      return 0
+                  lines = (kt_read(fp) or '').split('\n')
+                  if ln < 1 or ln > len(lines):
+                      return 0
+                  line = lines[ln - 1]
+                  c = max(0, col - 1)
+                  i, dep, end, bad, binop = c, 0, -1, False, False
+                  while i < len(line):
+                      ch = line[i]
+                      if ch == '"':
+                          i += 1
+                          while i < len(line) and line[i] != '"':
+                              if line[i] == '\\':
+                                  i += 1
+                              i += 1
+                      elif ch in '([{':
+                          dep += 1
+                      elif ch in ')]}':
+                          if dep == 0:
+                              bad = (ch != ')')
+                              if not bad:
+                                  end = i
+                              break
+                          dep -= 1
+                      elif ch in ',;':
+                          if dep == 0:
+                              if ch == ',':
+                                  end = i
+                              else:
+                                  bad = True
+                              break
+                      elif ch in '+-*/%' and dep == 0:
+                          binop = True
+                      i += 1
+                  if bad or end <= c:
+                      return 0
+                  conv = '.to' + exp + '()'
+                  if binop:
+                      lines[ln - 1] = line[:c] + '(' + line[c:end] + ')' + conv + line[end:]
+                  else:
+                      lines[ln - 1] = line[:end] + conv + line[end:]
+                  try:
+                      open(fp, 'w', encoding='utf-8').write('\n'.join(lines))
+                      return 1
+                  except Exception:
+                      return 0
               def kt_add_import(path, fqn):
                   src = kt_read(path)
                   if src is None:
@@ -1953,6 +2005,9 @@ jobs:
                               if re.search(r'^\s*import\s+' + re.escape(fq) + r'\s*$', _sx, re.M):
                                   if kt_inline_fqn(fp, aline, acol, sym, fq) > 0:
                                       applied.append('inline-FQN ' + sym + ' -> ' + os.path.basename(fp))
+                  _mknum = re.search(r"Argument type mismatch: actual type is '(\w+)', but '(\w+)' was expected", msg)
+                  if _mknum and _mknum.group(1) != _mknum.group(2) and kt_fix_num_convert(fp, aline, acol, _mknum.group(1), _mknum.group(2)) > 0:
+                      applied.append('num-convert ' + _mknum.group(1) + '->' + _mknum.group(2) + ' -> ' + os.path.basename(fp) + ':' + str(aline))
                   if 'Only safe (?.) or non-null asserted' in msg:
                       if kt_insert_bangbang(fp, aline, acol, 'safecall') > 0:
                           applied.append('null-safe !! -> ' + os.path.basename(fp) + ':' + str(aline))
