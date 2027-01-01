@@ -1002,6 +1002,95 @@ jobs:
                       return 1
                   except Exception:
                       return 0
+              def kt_fix_assign_convert(fp, ln, col, act, exp):
+                  # v7.9 ASSIGN-CONVERT: "Assignment type mismatch: actual
+                  # type is 'Int', but 'Float' was expected." → bungkus RHS
+                  # (kolom error → akhir statement) + .toX(). (paritas bldfix v7.9)
+                  _NUM = {'Int', 'Long', 'Double', 'Float', 'Short', 'Byte'}
+                  if act not in _NUM or exp not in _NUM or act == exp:
+                      return 0
+                  src = kt_read(fp)
+                  if src is None:
+                      return 0
+                  lines = src.split('\n')
+                  if ln < 1 or ln > len(lines):
+                      return 0
+                  line = lines[ln - 1]
+                  c = max(0, col - 1)
+                  if c >= len(line):
+                      return 0
+                  rhs = line[c:]
+                  q = None
+                  i = 0
+                  cut = -1
+                  while i < len(rhs):
+                      ch = rhs[i]
+                      if q:
+                          if ch == '\\' and i + 1 < len(rhs):
+                              i += 2
+                              continue
+                          if ch == q:
+                              q = None
+                          i += 1
+                          continue
+                      if ch in '"\'':
+                          q = ch
+                      elif rhs[i:i + 2] == '//':
+                          cut = i
+                          break
+                      i += 1
+                  if cut >= 0:
+                      rhs = rhs[:cut]
+                  rhs = rhs.rstrip()
+                  if not rhs or rhs.endswith('{') or rhs.endswith(','):
+                      return 0
+                  semi = ''
+                  if rhs.endswith(';'):
+                      rhs = rhs[:-1].rstrip()
+                      semi = ';'
+                  conv = '.to' + exp + '()'
+                  lines[ln - 1] = line[:c] + '(' + rhs + ')' + conv + semi
+                  try:
+                      open(fp, 'w', encoding='utf-8').write('\n'.join(lines))
+                      return 1
+                  except Exception:
+                      return 0
+              def kt_fix_rename_ident(fp, old, new):
+                  # v7.9: property Java beda nama property Kotlin
+                  # (textIsSelectable → isTextSelectable)
+                  src = kt_read(fp)
+                  if src is None:
+                      return 0
+                  if not re.search(r'\b' + re.escape(old) + r'\b', src):
+                      return 0
+                  open(fp, 'w', encoding='utf-8').write(re.sub(r'\b' + re.escape(old) + r'\b', new, src))
+                  return 1
+              def kt_add_layoutparams_import(fp):
+                  # v7.9: LayoutParams unresolved → import kontekstual
+                  # (WindowManager kalau file overlay/WM, ViewGroup default)
+                  src = kt_read(fp)
+                  if src is None:
+                      return 0
+                  imp = 'android.view.ViewGroup.LayoutParams'
+                  if re.search(r'\bWindowManager\b', src) or re.search(r'TYPE_(APPLICATION_OVERLAY|PHONE|TOAST|SYSTEM_ALERT|SYSTEM_)', src):
+                      imp = 'android.view.WindowManager.LayoutParams'
+                  if re.search(r'^\s*import\s+' + re.escape(imp) + r'\s*$', src, re.M):
+                      return 0
+                  lines = src.split('\n')
+                  last_imp = -1
+                  for i, l in enumerate(lines):
+                      if l.startswith('import '):
+                          last_imp = i
+                  if last_imp < 0:
+                      for i, l in enumerate(lines):
+                          if l.startswith('package '):
+                              last_imp = i
+                              break
+                  if last_imp < 0:
+                      return 0
+                  lines.insert(last_imp + 1, 'import ' + imp)
+                  open(fp, 'w', encoding='utf-8').write('\n'.join(lines))
+                  return 1
               def kt_add_import(path, fqn):
                   src = kt_read(path)
                   if src is None:
@@ -1947,6 +2036,7 @@ jobs:
                   kt_acc_bind(target)
                   return 1
 
+              _v79_pending_imports = []
               for (apath, aline, acol, msg) in kt_seen:
                   fp = kt_resolve_path(apath)
                   if not fp:
@@ -2008,6 +2098,19 @@ jobs:
                   _mknum = re.search(r"Argument type mismatch: actual type is '(\w+)', but '(\w+)' was expected", msg)
                   if _mknum and _mknum.group(1) != _mknum.group(2) and kt_fix_num_convert(fp, aline, acol, _mknum.group(1), _mknum.group(2)) > 0:
                       applied.append('num-convert ' + _mknum.group(1) + '->' + _mknum.group(2) + ' -> ' + os.path.basename(fp) + ':' + str(aline))
+                  _mka = re.search(r"Assignment type mismatch: actual type is '(\w+)', but '(\w+)' was expected", msg)
+                  if _mka and _mka.group(1) != _mka.group(2) and kt_fix_assign_convert(fp, aline, acol, _mka.group(1), _mka.group(2)) > 0:
+                      applied.append('assign-convert ' + _mka.group(1) + '->' + _mka.group(2) + ' -> ' + os.path.basename(fp) + ':' + str(aline))
+                  # v7.9: varian QUOTE K2 — "Unresolved reference 'X'."
+                  _mrefq = re.search(r"Unresolved reference '(\w+)'", msg)
+                  if _mrefq:
+                      _symq = _mrefq.group(1)
+                      _PRN = {'textIsSelectable': 'isTextSelectable'}
+                      if _symq in _PRN and kt_fix_rename_ident(fp, _symq, _PRN[_symq]) > 0:
+                          applied.append('rename ' + _symq + ' -> ' + _PRN[_symq] + ' -> ' + os.path.basename(fp))
+                      elif _symq == 'LayoutParams':
+                          if fp not in _v79_pending_imports:
+                              _v79_pending_imports.append(fp)
                   if 'Only safe (?.) or non-null asserted' in msg:
                       if kt_insert_bangbang(fp, aline, acol, 'safecall') > 0:
                           applied.append('null-safe !! -> ' + os.path.basename(fp) + ':' + str(aline))
@@ -2057,7 +2160,10 @@ jobs:
                       continue   # biasanya sembuh sendiri begitu import launch masuk
                   if re.search(r'Unresolved reference: (findNodeByText|findEditableNode|suspendTapGesture)', msg):
                       kt_acc_inject(fp)
-              kt_notes = [a for a in applied if a.startswith(('import ', 'helper ', 'inline-FQN ', 'null-safe ', '!! type-mismatch ', 'typo mlkit ', 'dependency ', 'member ', 'override ', 'forEach ', 'FQN chain ', 'revert ', 'type-args ', 'smartcast ', 'return-body ', 'lepas-label ', 'Icons ', 'type-const ', 'bool-cond '))]
+              for _fpv in _v79_pending_imports:
+                  if kt_add_layoutparams_import(_fpv) > 0:
+                      applied.append('import LayoutParams (kontekstual) -> ' + os.path.basename(_fpv))
+              kt_notes = [a for a in applied if a.startswith(('import ', 'helper ', 'inline-FQN ', 'null-safe ', '!! type-mismatch ', 'typo mlkit ', 'dependency ', 'member ', 'override ', 'forEach ', 'FQN chain ', 'revert ', 'type-args ', 'smartcast ', 'return-body ', 'lepas-label ', 'Icons ', 'type-const ', 'bool-cond ', 'assign-convert ', 'rename '))]
               if kt_notes:
                   print('KFIX-KT: ' + str(len(kt_notes)) + ' perbaikan source Kotlin')
                   for _n in kt_notes[:15]:
