@@ -1352,10 +1352,12 @@ jobs:
                       print('KASSIGN-FIX tulis gagal: ' + repr(_ke)[:90])
 
           # ── 🩺 v7.9 UNRESOLVED-QUOTE HEALER: "Unresolved reference 'X'."
-          # (varian pesan K2). (b) textIsSelectable → isTextSelectable.
+          # (varian pesan K2). (b) textIsSelectable → TULIS: setTextIsSelectable(v)
+          # (property is-prefixed di Java = VAL read-only di Kotlin — setter
+          # gak ikut pola isX/setX jadi gak bisa di-assign), BACA: isTextSelectable.
           # (c) LayoutParams → import kontekstual WindowManager vs ViewGroup.
           _kuq = re.findall(r"e: file://([^\s:]+\.kt):(\d+):(\d+) Unresolved reference '(\w+)'", err)
-          _K_PROP_RENAME = {'textIsSelectable': 'isTextSelectable'}
+          _K_PROP_RENAME = {'textIsSelectable': ('isTextSelectable', 'setTextIsSelectable')}
           for _kf, _kl, _kc, _sym in _kuq:
               _fp = ''
               _rel = re.sub(r'^.*apk-builder/', '', _kf)
@@ -1372,12 +1374,37 @@ jobs:
               except Exception:
                   continue
               if _sym in _K_PROP_RENAME:
-                  _new = _K_PROP_RENAME[_sym]
+                  _new, _setter = _K_PROP_RENAME[_sym]
                   if re.search(r'\b' + re.escape(_sym) + r'\b', _src):
-                      with open(_fp, 'w', encoding='utf-8') as f:
-                          f.write(re.sub(r'\b' + re.escape(_sym) + r'\b', _new, _src))
-                      applied.append('kotlin-rename ' + _sym + '->' + _new + ' ' + _fp.split('/')[-1])
-                      print('KUNRES-FIX: rename ' + _sym + ' -> ' + _new + ' @ ' + _fp.split('/')[-1])
+                      _l3 = _src.split('\n')
+                      _n3 = 0
+                      for _i4, _l4 in enumerate(_l3):
+                          _m4 = re.search(r'\b' + re.escape(_sym) + r'\b\s*=\s*(.*)$', _l4)
+                          if _m4:
+                              _rhs4 = _m4.group(1)
+                              _cut4 = _rhs4.find('//')
+                              _val4 = _rhs4[:_cut4].rstrip() if _cut4 >= 0 else _rhs4.rstrip()
+                              _cmt4 = (_rhs4[_cut4:] if _cut4 >= 0 else '').strip()
+                              _semi4 = ''
+                              if _val4.endswith(';'):
+                                  _val4 = _val4[:-1].rstrip()
+                                  _semi4 = ';'
+                              _l4 = _l4[:_m4.start()] + _setter + '(' + _val4 + ')' + _semi4 + ((' ' + _cmt4) if _cmt4 else '')
+                              _n3 += 1
+                          else:
+                              _l5 = re.sub(r'\b' + re.escape(_sym) + r'\b(?!\s*=(?!=))', _new, _l4)
+                              if _l5 != _l4:
+                                  _n3 += 1
+                              _l4 = _l5
+                          _l3[_i4] = _l4
+                      if _n3 > 0:
+                          try:
+                              with open(_fp, 'w', encoding='utf-8') as f:
+                                  f.write('\n'.join(_l3))
+                              applied.append('kotlin-rename ' + _sym + '->' + _new + '/set' + ' ' + _fp.split('/')[-1] + ' (' + str(_n3) + ' titik)')
+                              print('KUNRES-FIX: rename ' + _sym + ' (tulis=' + _setter + ', baca=' + _new + ') @ ' + _fp.split('/')[-1])
+                          except Exception as _ke:
+                              print('KUNRES-FIX tulis gagal: ' + repr(_ke)[:90])
                       continue
               if _sym == 'LayoutParams':
                   _imp = 'android.view.ViewGroup.LayoutParams'
