@@ -1266,6 +1266,143 @@ jobs:
                       print('KTYPE-FIX: ' + _fp.split('/')[-1] + ':' + _kl + ' +' + _conv)
                   except Exception as _ke:
                       print('KTYPE-FIX tulis gagal: ' + repr(_ke)[:90])
+
+          # ── 🩺 v7.9 ASSIGN-CONVERT HEALER: "Assignment type mismatch:
+          # actual type is 'Int', but 'Float' was expected." (bukti run
+          # #149-151 LAWBOARD(2): slot Float diisi Int) → bungkus RHS
+          # (kolom error → akhir statement) dalam kurung + .toX().
+          # Anti dobel-patch: posisi tercatat di /tmp/bldfix_kassign_done.
+          _kaa = re.findall(r"e: file://([^\s:]+\.kt):(\d+):(\d+) Assignment type mismatch: actual type is '(\w+)', but '(\w+)' was expected\.", err)
+          if _kaa:
+              _kdone2 = set()
+              if os.path.exists('/tmp/bldfix_kassign_done'):
+                  try:
+                      _kdone2 = set(open('/tmp/bldfix_kassign_done').read().split())
+                  except Exception:
+                      _kdone2 = set()
+              for _kf, _kl, _kc, _kact, _kexp in _kaa:
+                  if _kact not in _KT_NUM or _kexp not in _KT_NUM or _kact == _kexp:
+                      continue
+                  _key = _kf + ':' + _kl + ':' + _kc
+                  if _key in _kdone2:
+                      continue
+                  _fp = ''
+                  _rel = re.sub(r'^.*apk-builder/', '', _kf)
+                  for _c in (_rel, _kf):
+                      if os.path.isfile(_c):
+                          _fp = _c
+                          break
+                  if not _fp:
+                      print('KASSIGN-FIX: file gak ketemu di workspace: ' + _kf)
+                      continue
+                  try:
+                      with open(_fp, encoding='utf-8') as f:
+                          _klst = f.readlines()
+                  except Exception:
+                      continue
+                  _li = int(_kl) - 1
+                  if _li >= len(_klst):
+                      continue
+                  _ln = _klst[_li]
+                  _nl = _ln.endswith('\n')
+                  _body = _ln.rstrip('\n')
+                  _c0 = max(0, int(_kc) - 1)
+                  if _c0 >= len(_body):
+                      continue
+                  _rhs = _body[_c0:]
+                  _q = None
+                  _i2 = 0
+                  _cut = -1
+                  while _i2 < len(_rhs):
+                      _ch = _rhs[_i2]
+                      if _q:
+                          if _ch == '\\' and _i2 + 1 < len(_rhs):
+                              _i2 += 2
+                              continue
+                          if _ch == _q:
+                              _q = None
+                          _i2 += 1
+                          continue
+                      if _ch in '"\'':
+                          _q = _ch
+                      elif _rhs[_i2:_i2 + 2] == '//':
+                          _cut = _i2
+                          break
+                      _i2 += 1
+                  if _cut >= 0:
+                      _rhs = _rhs[:_cut]
+                  _rhs = _rhs.rstrip()
+                  if not _rhs or _rhs.endswith('{') or _rhs.endswith(','):
+                      print('KASSIGN-FIX: skip (RHS multi-baris) ' + _kf + ':' + _kl + ':' + _kc)
+                      continue
+                  _semi = ''
+                  if _rhs.endswith(';'):
+                      _rhs = _rhs[:-1].rstrip()
+                      _semi = ';'
+                  _conv = '.to' + _kexp + '()'
+                  _klst[_li] = _body[:_c0] + '(' + _rhs + ')' + _conv + _semi + ('\n' if _nl else '')
+                  try:
+                      with open(_fp, 'w', encoding='utf-8') as f:
+                          f.writelines(_klst)
+                      applied.append('kotlin-assign ' + _kact + '->' + _kexp + ' ' + _fp.split('/')[-1] + ':' + _kl + _conv)
+                      with open('/tmp/bldfix_kassign_done', 'a') as f:
+                          f.write(_key + '\n')
+                      print('KASSIGN-FIX: ' + _fp.split('/')[-1] + ':' + _kl + ' +' + _conv)
+                  except Exception as _ke:
+                      print('KASSIGN-FIX tulis gagal: ' + repr(_ke)[:90])
+
+          # ── 🩺 v7.9 UNRESOLVED-QUOTE HEALER: "Unresolved reference 'X'."
+          # (varian pesan K2). (b) textIsSelectable → isTextSelectable.
+          # (c) LayoutParams → import kontekstual WindowManager vs ViewGroup.
+          _kuq = re.findall(r"e: file://([^\s:]+\.kt):(\d+):(\d+) Unresolved reference '(\w+)'", err)
+          _K_PROP_RENAME = {'textIsSelectable': 'isTextSelectable'}
+          for _kf, _kl, _kc, _sym in _kuq:
+              _fp = ''
+              _rel = re.sub(r'^.*apk-builder/', '', _kf)
+              for _c in (_rel, _kf):
+                  if os.path.isfile(_c):
+                      _fp = _c
+                      break
+              if not _fp:
+                  print('KUNRES-FIX: file gak ketemu di workspace: ' + _kf)
+                  continue
+              try:
+                  with open(_fp, encoding='utf-8') as f:
+                      _src = f.read()
+              except Exception:
+                  continue
+              if _sym in _K_PROP_RENAME:
+                  _new = _K_PROP_RENAME[_sym]
+                  if re.search(r'\b' + re.escape(_sym) + r'\b', _src):
+                      with open(_fp, 'w', encoding='utf-8') as f:
+                          f.write(re.sub(r'\b' + re.escape(_sym) + r'\b', _new, _src))
+                      applied.append('kotlin-rename ' + _sym + '->' + _new + ' ' + _fp.split('/')[-1])
+                      print('KUNRES-FIX: rename ' + _sym + ' -> ' + _new + ' @ ' + _fp.split('/')[-1])
+                      continue
+              if _sym == 'LayoutParams':
+                  _imp = 'android.view.ViewGroup.LayoutParams'
+                  if re.search(r'\bWindowManager\b', _src) or re.search(r'TYPE_(APPLICATION_OVERLAY|PHONE|TOAST|SYSTEM_ALERT|SYSTEM_)', _src):
+                      _imp = 'android.view.WindowManager.LayoutParams'
+                  if not re.search(r'^\s*import\s+' + re.escape(_imp) + r'\s*$', _src, re.M):
+                      _lines2 = _src.split('\n')
+                      _lastimp = -1
+                      for _i3, _l3 in enumerate(_lines2):
+                          if _l3.startswith('import '):
+                              _lastimp = _i3
+                      if _lastimp < 0:
+                          for _i3, _l3 in enumerate(_lines2):
+                              if _l3.startswith('package '):
+                                  _lastimp = _i3
+                                  break
+                      if _lastimp >= 0:
+                          _lines2.insert(_lastimp + 1, 'import ' + _imp)
+                          try:
+                              with open(_fp, 'w', encoding='utf-8') as f:
+                                  f.write('\n'.join(_lines2))
+                              applied.append('kotlin-import ' + _imp + ' ' + _fp.split('/')[-1])
+                              print('KUNRES-FIX: import ' + _imp + ' @ ' + _fp.split('/')[-1])
+                          except Exception as _ke:
+                              print('KUNRES-FIX tulis gagal: ' + repr(_ke)[:90])
           if applied:
               print('AUTO-FIX toolchain:', '; '.join(applied))
               with open('/tmp/bldfix_applied', 'w') as f:
