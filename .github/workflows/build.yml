@@ -30,6 +30,10 @@ on:
         description: '📦 v4.72.2 Hemat: build arm64-only (HP modern), APK ~40% lebih kecil. Kosong/false = APK gabungan (semua ABI).'
         required: false
         default: 'false'
+      abi:
+        description: '🏗 v4.73 ARSITEKTUR CPU: universal | arm32 (HP lawas 32-bit) | arm64 (HP modern). Kosong = universal (small_apk lama tetep = arm64).'
+        required: false
+        default: ''
       app_name:
         description: 'App Name'
         required: false
@@ -101,6 +105,7 @@ jobs:
       INPUT_BUILD_TYPE: ${{ inputs.build_type }}
       INPUT_BUILD_FORMAT: ${{ inputs.build_format }}
       INPUT_SMALL_APK: ${{ inputs.small_apk }}
+      INPUT_ABI: ${{ inputs.abi }}
       INPUT_KEYSTORE_ID: ${{ inputs.keystore_id }}
       INPUT_AC_PAYLOAD: ${{ inputs.ac_payload }}
       INPUT_AC_SIG: ${{ inputs.ac_sig }}
@@ -3387,11 +3392,24 @@ jobs:
             echo "🔨 flutter build apk — percobaan $BUILD_ATTEMPT/5 ($INPUT_BUILD_TYPE)"
             BUILD_RC=0
             if [ "$INPUT_BUILD_TYPE" = "release" ]; then
+              # ── 🏗 v4.73 ARSITEKTUR CPU (universal | arm32 | arm64) ──
+              # Backward compat: small_apk=true (bot lama) tetep = arm64.
+              ABI_MODE="$(printf '%s' "${INPUT_ABI:-}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
+              if [ -z "$ABI_MODE" ] && [ "$INPUT_SMALL_APK" = "true" ]; then ABI_MODE="arm64"; fi
               SMALL_ARGS=""
-              if [ "$INPUT_SMALL_APK" = "true" ]; then
-                SMALL_ARGS="--target-platform android-arm64"
-                echo "📦 Hemat ON — build arm64-only (APK ~40% lebih kecil, HP modern)"
-              fi
+              case "$ABI_MODE" in
+                arm32|armeabi*|armv7*|v7a*|32)
+                  SMALL_ARGS="--target-platform android-arm"
+                  echo "🏗 Arsitektur: arm32 (armeabi-v7a, HP lawas 32-bit)"
+                  ;;
+                arm64|arm64v8a|v8a*|64)
+                  SMALL_ARGS="--target-platform android-arm64"
+                  echo "🏗 Arsitektur: arm64 (arm64-v8a, HP modern)"
+                  ;;
+                *)
+                  echo "🏗 Arsitektur: universal (semua CPU dalam 1 APK)"
+                  ;;
+              esac
               if [ "$INPUT_OPTIMIZE" = "true" ] && [ ! -f /tmp/opt_gradle_undone ]; then
                 echo "⚡ Optimasi ON — flutter build apk (obfuscate + tree-shake, percobaan $BUILD_ATTEMPT/5)"
                 BUILD_OUT=$(flutter build apk --release --android-skip-build-dependency-validation $SMALL_ARGS --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number="${GITHUB_RUN_NUMBER:-1}" 2>&1) || BUILD_RC=$?
