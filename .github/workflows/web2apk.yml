@@ -1,5 +1,9 @@
 name: Web2APK
 
+# 🏷 v6.8: judul run di daftar Actions = package + opsi — gampang dilacak
+# (bot GAK match by name — findNewRun pake baseline run_number, aman).
+run-name: "W2A ${{ inputs.package_name }} · ${{ inputs.abi || 'universal' }} · ios=${{ inputs.ios_clip }}"
+
 # ============================================================================
 # DZR CloudBuilder — Web2APK Workflow v6.2 (🚫 OTA OFF buat WebView/HTML +
 # ⚡ gradle tuning + 👻 8 gaya splash) — sebelumnya v6.0 (📏 ROLLOUT + 📊 STATS
