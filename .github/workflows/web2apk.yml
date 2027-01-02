@@ -229,6 +229,14 @@ on:
         description: 'APK hemat arm64-only (~40% lebih kecil) (true/false)'
         required: false
         default: 'false'
+      abi:
+        description: '🏗 v6.8 ARSITEKTUR CPU: universal | arm32 (HP lawas 32-bit, APK lebih kecil) | arm64 (HP modern). Kosong = universal (small_apk lama tetep = arm64).'
+        required: false
+        default: ''
+      ios_clip:
+        description: '🍏 v6.8 iOS WEBClip: bikin profile .mobileconfig buat user iPhone/iPad (mode URL) (true/false)'
+        required: false
+        default: 'false'
       optimize:
         description: '⚡ v4.40 Optimasi build: scan dulu + R8/shrink + obfuscate + tree-shake (true/false)'
         required: false
@@ -294,6 +302,8 @@ jobs:
       INPUT_SPLASH_STYLE: ${{ inputs.splash_style }}
       INPUT_DARK_MODE: ${{ inputs.dark_mode }}
       INPUT_SMALL_APK: ${{ inputs.small_apk }}
+      INPUT_ABI: ${{ inputs.abi }}
+      INPUT_IOS_CLIP: ${{ inputs.ios_clip }}
       INPUT_OPTIMIZE: ${{ inputs.optimize }}
       INPUT_HTML_ZIP_URL: ${{ inputs.html_zip_url }}
       INPUT_TABS_JSON: ${{ inputs.tabs_json }}
@@ -3692,20 +3702,34 @@ jobs:
           # Android nolak install versionCode lebih rendah/sama dari lama.
           # --build-name cuma kosmetik (tampil di info versi app).
           BUILD_ARGS="--release --no-tree-shake-icons --build-number=${GITHUB_RUN_NUMBER:-1} --build-name=3.0.${GITHUB_RUN_NUMBER:-1}"
-          if [ "$INPUT_SMALL_APK" = "true" ]; then
-            # APK hemat: cuma compile buat arm64-v8a (HP modern sejak ~2015) —
-            # ukuran ~40% lebih kecil dibanding universal.
-            BUILD_ARGS="$BUILD_ARGS --target-platform android-arm64"
-            echo "Small APK mode: arm64-only"
-          fi
+          # ── 🏗 v6.8 ARSITEKTUR CPU: universal | arm32 | arm64 ──
+          # arm32 = armeabi-v7a (HP lawas 32-bit) → APK ~35% lebih kecil.
+          # arm64 = arm64-v8a (HP modern sejak ~2015) → APK ~40% lebih kecil.
+          # universal = semua CPU dalam 1 APK (default lama, file paling gede).
+          # Backward compat: small_apk=true (bot lama) tetep diterjemahkan arm64.
+          ABI_MODE="$(printf '%s' "${INPUT_ABI:-}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
+          if [ -z "$ABI_MODE" ] && [ "$INPUT_SMALL_APK" = "true" ]; then ABI_MODE="arm64"; fi
+          ABI_ARGS=""
+          case "$ABI_MODE" in
+            arm32|armeabi*|armv7*|v7a*|32)
+              ABI_ARGS="--target-platform android-arm"
+              echo "🏗 Arsitektur: arm32 (armeabi-v7a, HP lawas 32-bit)"
+              ;;
+            arm64|arm64v8a|v8a*|64)
+              ABI_ARGS="--target-platform android-arm64"
+              echo "🏗 Arsitektur: arm64 (arm64-v8a, HP modern)"
+              ;;
+            *)
+              echo "🏗 Arsitektur: universal (semua CPU dalam 1 APK)"
+              ;;
+          esac
+          BUILD_ARGS="$BUILD_ARGS $ABI_ARGS"
           # ── ⚡ OPT-SELFHEAL v4.40: scan dulu → optimasi beneran → gagal? rollback + retry polos ──
           if [ "$INPUT_OPTIMIZE" = "true" ]; then
             python3 /tmp/optscan.py || true
             python3 /tmp/optgradle.py apply || true
             OPT_ARGS="--release --tree-shake-icons --obfuscate --split-debug-info=/tmp/dzr-symbols --build-number=${GITHUB_RUN_NUMBER:-1} --build-name=3.0.${GITHUB_RUN_NUMBER:-1}"
-            if [ "$INPUT_SMALL_APK" = "true" ]; then
-              OPT_ARGS="$OPT_ARGS --target-platform android-arm64"
-            fi
+            OPT_ARGS="$OPT_ARGS $ABI_ARGS"
             echo "⚡ Optimasi ON — flutter build apk (R8 + obfuscate + tree-shake)"
             flutter build apk $OPT_ARGS 2>&1 | tee build_output.txt
             if ! find build/app/outputs/flutter-apk -name "*.apk" 2>/dev/null | head -1 | grep -q apk; then
@@ -4441,6 +4465,100 @@ jobs:
             fi
           fi
 
+      # ── 🍏 v6.8 iOS WEBClip — profile .mobileconfig buat user iPhone/iPad ──
+      # APK Android GAK BISA di-install di iPhone (walled garden Apple —
+      # file .apk cuma buat Android). User iOS tetep dapet web app-nya lewat
+      # WebClip: situs kepasang di Home Screen kayak app asli (fullscreen,
+      # icon sendiri, launch tanpa UI Safari). Install via Settings → Profile.
+      # Icon dipake ulang dari /tmp/app_icon_valid.png (512x512, udah ada baik
+      # dari URL user maupun AUTO-ICON). Gagal = NON-FATAL (APK tetep deliver).
+      - name: iOS WebClip (mobileconfig)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_IOS_CLIP: ${{ inputs.ios_clip }}
+          INPUT_WEB_URL: ${{ inputs.web_url }}
+          INPUT_APP_NAME: ${{ inputs.app_name }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          if [ "$INPUT_IOS_CLIP" != "true" ]; then
+            echo "🍏 iOS WebClip: OFF — skip"
+            exit 0
+          fi
+          if [ -z "$INPUT_WEB_URL" ]; then
+            echo "🍏 iOS WebClip: mode HTML/ZIP gak punya URL publik buat di-clip — skip (non-fatal)"
+            exit 0
+          fi
+          mkdir -p ios-out
+          python3 << 'WCLIPEOF'
+          import base64, os, plistlib, subprocess, sys, time
+
+          APP = (os.environ.get("INPUT_APP_NAME") or "WebApp").strip()[:40] or "WebApp"
+          URL = (os.environ.get("INPUT_WEB_URL") or "").strip()
+          if not URL.lower().startswith(("http://", "https://")):
+              print("⚠️ URL bukan http(s) — skip webclip (non-fatal)")
+              sys.exit(0)
+          # ── Icon: reuse icon 512x512 (URL user / AUTO-ICON) → 180x180 opaque ──
+          icon_png = None
+          src_icon, dst_icon = "/tmp/app_icon_valid.png", "/tmp/webclip_icon.png"
+          try:
+              if os.path.exists(src_icon):
+                  r = subprocess.run(["convert", src_icon, "-resize", "180x180",
+                                       "-background", "white", "-alpha", "remove",
+                                       "-alpha", "off", "-strip", dst_icon],
+                                      capture_output=True, timeout=60)
+                  if r.returncode == 0 and os.path.getsize(dst_icon) > 0:
+                      icon_png = open(dst_icon, "rb").read()
+          except Exception as e:
+              print("⚠️ icon webclip skip:", e)
+          pid_suffix = str(int(time.time()))[-6:]
+          clip = {
+              "Type": "com.apple.webClip",
+              "PayloadIdentifier": "com.dzr.webclip." + pid_suffix,
+              "PayloadDisplayName": APP,
+              "PayloadDescription": "WebClip " + APP + " — dibuat otomatis DZR CloudBuilder",
+              "PayloadOrganization": "DZR CloudBuilder",
+              "URL": URL,
+              "FullScreen": True,
+              "Label": APP,
+              "IsRemovable": True,
+          }
+          if icon_png:
+              clip["Icon"] = icon_png
+          profile = {
+              "PayloadContent": [clip],
+              "PayloadDisplayName": APP + " — WebClip",
+              "PayloadDescription": "Bikin situs " + APP + " jadi app di Home Screen iPhone/iPad (DZR CloudBuilder)",
+              "PayloadIdentifier": "com.dzr.webclip.profile." + pid_suffix,
+              "PayloadOrganization": "DZR CloudBuilder",
+              "PayloadRemovalDisallowed": False,
+              "PayloadType": "Configuration",
+              "PayloadVersion": 1,
+          }
+          out = "ios-out/ios-webclip.mobileconfig"
+          with open(out, "wb") as f:
+              plistlib.dump(profile, f)
+          # ── VALIDASI: load balik + assert kunci wajib ──
+          chk = plistlib.load(open(out, "rb"))
+          assert chk["PayloadType"] == "Configuration"
+          cc = chk["PayloadContent"][0]
+          assert cc["Type"] == "com.apple.webClip"
+          assert cc["URL"] == URL and cc["Label"] == APP and cc["FullScreen"] is True
+          assert (not icon_png) or (isinstance(cc.get("Icon"), bytes) and cc["Icon"] == icon_png)
+          isz = " + icon %dB" % len(icon_png) if icon_png else " (tanpa icon)"
+          print("🍏 iOS WebClip OK: %s (%d byte%s)" % (out, os.path.getsize(out), isz))
+          WCLIPEOF
+          # Upload ke kanal release apk-<pkg> → link download permanen buat user iOS
+          PKG_IOS="$(echo "${INPUT_PACKAGE_NAME:-}" | sed 's/[^a-zA-Z0-9.]//g' | sed 's/^\.*//' | sed 's/\.*$//')"
+          [ -z "$PKG_IOS" ] && PKG_IOS="com.dzr.webapp"
+          if gh release view "apk-$PKG_IOS" >/dev/null 2>&1; then
+            gh release upload "apk-$PKG_IOS" ios-out/ios-webclip.mobileconfig --clobber \
+              && echo "🍏 Kanal download iOS: apk-$PKG_IOS → ios-webclip.mobileconfig" \
+              || echo "WARNING: upload webclip ke release gagal (non-fatal)"
+          else
+            echo "ℹ️ release apk-$PKG_IOS belum ada — webclip cuma di artifact (non-fatal)"
+          fi
+
       # ── 🔒 v4.11 CRYPT VAULT — enkripsi artifact APK yang nyisa di disk ──
       - name: Crypt Vault (artifact)
         env:
@@ -4470,6 +4588,7 @@ jobs:
           path: |
             **/build/app/outputs/flutter-apk/*.apk
             **/build/app/outputs/flutter-apk/*.apk.enc
+            **/ios-out/*.mobileconfig
             **/opt_report.json
           retention-days: 7
           if-no-files-found: error
